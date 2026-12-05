@@ -41,7 +41,9 @@ jobs:
           check "/sitemap.xml" "<urlset"
 
           # 최신 블로그 글: sitemap에서 첫 /blog/ URL을 뽑아 SSR 본문 확인
-          latest=$(curl -sS --max-time 30 "$BASE/sitemap.xml" | grep -o 'https://www\.chungaba\.com/blog/[^<]*' | head -1)
+          # head -1 금지: pipefail 아래서 grep이 SIGPIPE(Broken pipe)로 죽어 사이트가 멀쩡해도 실패 처리됨
+          # (2026-11 내내 하루 2회 오탐). sed -n 1p는 입력을 끝까지 읽어 파이프를 닫지 않는다.
+          latest=$(curl -sS --max-time 30 "$BASE/sitemap.xml" | grep -o 'https://www\.chungaba\.com/blog/[^<]*' | sed -n 1p)
           if [ -n "$latest" ]; then
             lpath="${latest#https://www.chungaba.com}"
             check "$lpath" "og:site_name\" content=\"정지은일산ABA"
