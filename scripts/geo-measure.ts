@@ -11,6 +11,12 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import {
+  buildGeoDeltaLine,
+  GeoTrendPoint,
+  geoMinOk,
+  isValidGeoRun,
+} from '../src/common/geo-trend.util';
 
 const API_KEY = process.env.ANTHROPIC_API_KEY || process.env.LLM_API_KEY || '';
 const MODEL = process.env.GEO_MEASURE_MODEL || 'claude-haiku-4-5-20251001';
@@ -196,44 +202,44 @@ async function main(): Promise<void> {
 
   fs.writeFileSync(
     path.join(outDir, `${date}-api.json`),
-    JSON.stringify({ date, model: MODEL, summary: { okCount, mention, cited }, results }, null, 2),
+    JSON.stringify(
+      {
+        date,
+        model: MODEL,
+        summary: { okCount, mention, cited, failed: okCount < geoMinOk(PROMPTS.length) },
+        results,
+      },
+      null,
+      2,
+    ),
   );
 
   // 추세 기록(trend.json) — 관리자 대시보드 "AI 노출 추이" 카드가 이 파일을 읽는다.
+  // 실패 회차(잔액 소진·키 만료 등)는 failed:true로 남겨 대시보드·비교에서 제외한다.
   const trendPath = path.join(outDir, 'trend.json');
-  let trend: {
-    date: string;
-    mention: number;
-    cited: number;
-    ok: number;
-    repeat?: number;
-    rule?: string;
-  }[] = [];
+  let trend: GeoTrendPoint[] = [];
   try {
-    trend = JSON.parse(fs.readFileSync(trendPath, 'utf8')) as typeof trend;
+    trend = JSON.parse(fs.readFileSync(trendPath, 'utf8')) as GeoTrendPoint[];
   } catch {
     trend = [];
   }
-  const prev = [...trend].reverse().find((t) => t.date !== date) ?? null;
+  const current: GeoTrendPoint = { date, mention, cited, ok: okCount, repeat: REPEAT, rule: 'any' };
+  const failed = !isValidGeoRun(current, PROMPTS.length);
+  if (failed) current.failed = true;
+  const deltaLine = buildGeoDeltaLine(current, trend, PROMPTS.length, REPEAT);
   trend = trend.filter((t) => t.date !== date); // 같은 날 재실행 → 갱신
-  trend.push({ date, mention, cited, ok: okCount, repeat: REPEAT, rule: 'any' });
+  trend.push(current);
   fs.writeFileSync(trendPath, JSON.stringify(trend, null, 2));
-  const sign = (n: number) => (n >= 0 ? `+${n}` : `${n}`);
-  // 방법론(반복 수)이 다른 시점과의 비교는 참고로만 — 축이 다르다.
-  const methodChanged = prev && (prev.repeat ?? 1) !== REPEAT;
-  const deltaLine = prev
-    ? `직전 측정(${prev.date}) 대비: 언급 ${sign(mention - prev.mention)} · 인용 ${sign(cited - prev.cited)}` +
-      (methodChanged
-        ? ` ※ 측정 방식 변경(반복 ${prev.repeat ?? 1}→${REPEAT}회) — 직접 비교 금지, 참고만`
-        : '')
-    : '첫 측정 (비교 대상 없음)';
+  const countLine = failed
+    ? `성공 ${okCount}/${PROMPTS.length} · **측정 실패 — 언급·인용 집계 안 함** (아래 표의 "—"는 "안 나옴"이 아니라 "측정 못 함")`
+    : `성공 ${okCount}/${PROMPTS.length} · **우리 언급 ${mention}건 · 우리 인용 ${cited}건**`;
 
   const md = `# GEO A트랙 API 측정 리포트 — ${date}
 
 > **주의: API 측정치는 실제 사용자 화면(ChatGPT 웹·Perplexity·네이버 AI브리핑·구글 AI Overview)과 다를 수 있는 참고 지표입니다.** 공식 기록은 B트랙(수동 측정)입니다.
 
 - 모델: ${MODEL} · 웹서치 max_uses=1/요청 · **프롬프트당 ${REPEAT}회 측정, 1회 이상 나오면 카운트(rule=any, v2)**
-- 성공 ${okCount}/${PROMPTS.length} · **우리 언급 ${mention}건 · 우리 인용 ${cited}건**
+- ${countLine}
 - **${deltaLine}**
 
 ## 해석 가이드 (읽고 나서 숫자를 보세요)
@@ -249,7 +255,7 @@ async function main(): Promise<void> {
 ${results
   .map(
     (r) =>
-      `| ${r.n} | ${r.prompt} | ${r.ok ? (r.ourMention ? '✅' : '—') : '오류'} | ${r.ourCited ? '✅' : '—'} | ${[...new Set(r.citedUrls.map((u) => u.url.replace(/^https?:\/\//, '').split('/')[0]))].slice(0, 4).join(', ')} |`,
+      `| ${r.n} | ${r.prompt} | ${r.ok ? (r.ourMention ? '✅' : '—') : '오류'} | ${r.ok ? (r.ourCited ? '✅' : '—') : '오류'} | ${[...new Set(r.citedUrls.map((u) => u.url.replace(/^https?:\/\//, '').split('/')[0]))].slice(0, 4).join(', ')} |`,
   )
   .join('\n')}
 
@@ -263,10 +269,12 @@ ${results.map((r) => `**${r.n}. ${r.prompt}**${r.error ? ` (오류: ${r.error})`
 `;
   fs.writeFileSync(path.join(outDir, `${date}-api.md`), md);
   console.log(`\n저장: docs/geo-reports/${date}-api.{json,md} + trend.json`);
-  console.log(`요약: 성공 ${okCount}/20, 언급 ${mention}, 인용 ${cited} — ${deltaLine}`);
+  console.log(
+    `요약: 성공 ${okCount}/${PROMPTS.length}, 언급 ${mention}, 인용 ${cited} — ${deltaLine}`,
+  );
 
   // 조용한 죽음 방지: 성공률이 낮으면(키 만료·잔액 소진·API 장애) 비정상 종료로 빨간불을 띄운다.
-  const minOk = Math.ceil(PROMPTS.length * 0.75);
+  const minOk = geoMinOk(PROMPTS.length);
   if (okCount < minOk) {
     console.error(
       `\n측정 실패: 성공 ${okCount}/${PROMPTS.length} (< ${minOk}) — API 키·잔액·Anthropic 상태를 확인하세요.`,

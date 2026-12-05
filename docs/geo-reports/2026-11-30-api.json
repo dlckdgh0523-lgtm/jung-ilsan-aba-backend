@@ -4,7 +4,8 @@
   "summary": {
     "okCount": 0,
     "mention": 0,
-    "cited": 0
+    "cited": 0,
+    "failed": true
   },
   "results": [
     {

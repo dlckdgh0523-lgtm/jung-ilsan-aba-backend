@@ -102,6 +102,7 @@
     "cited": 0,
     "ok": 0,
     "repeat": 2,
-    "rule": "any"
+    "rule": "any",
+    "failed": true
   }
 ]
