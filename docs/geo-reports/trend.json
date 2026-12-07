@@ -104,5 +104,14 @@
     "repeat": 2,
     "rule": "any",
     "failed": true
+  },
+  {
+    "date": "2026-12-07",
+    "mention": 0,
+    "cited": 0,
+    "ok": 0,
+    "repeat": 2,
+    "rule": "any",
+    "failed": true
   }
 ]
